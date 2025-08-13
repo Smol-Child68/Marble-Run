@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
+<title>Marble Run — Mobile</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+  :root { --bg:#0f1425; --ui: #ffffffdd; --uiDim:#ffffff88; }
+  html, body { height:100%; margin:0; background:var(--bg); overflow:hidden; touch-action:manipulation; }
+  canvas { display:block; width:100vw; height:100vh; }
+  .hud {
+    position:fixed; left:12px; top:12px; right:12px; display:flex; justify-content:space-between; gap:8px;
+    color:#fff; font:14px/1 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+    pointer-events:none;
+  }
+  .pill {
+    background:rgba(255,255,255,.10); border:1px solid rgba(255,255,255,.16);
+    border-radius:999px; padding:8px 12px; pointer-events:auto;
+  }
+  .controls {
+    position:fixed; left:50%; transform:translateX(-50%); bottom:14px; display:flex; gap:10px;
+  }
+  .btn {
+    -webkit-tap-highlight-color: transparent;
+    background:rgba(255,255,255,.12);
+    border:1px solid rgba(255,255,255,.2);
+    color:#fff; font:15px ui-sans-serif, system-ui;
+    padding:12px 16px; border-radius:14px; min-width:88px;
+    text-align:center; user-select:none; cursor:pointer;
+    box-shadow: 0 6px 18px rgba(0,0,0,.35);
+  }
+  .btn:active { transform: translateY(1px); }
+  .hint { position:fixed; left:50%; transform:translateX(-50%); bottom:64px; color:var(--uiDim); font:12px ui-sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="hud">
+  <div class="pill">Score: <b id="score">0</b></div>
+  <div class="pill">Marbles: <b id="count">0</b> / 40</div>
+  <div class="pill">FPS: <b id="fps">—</b></div>
+</div>
+
+<div class="hint">Tip: double‑tap to drop 5 marbles</div>
+<div class="controls">
+  <div class="btn" id="drop1">Drop 1</div>
+  <div class="btn" id="drop5">Drop 5</div>
+  <div class="btn" id="reset">Reset</div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha:true });
+  const DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  let W=0, H=0;
+
+  // iPhone-friendly viewport sizing (visualViewport aware)
+  function updateCanvasSize(){
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    W = canvas.clientWidth = Math.round(vw);
+    H = canvas.clientHeight = Math.round(vh);
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    buildLevel();
+  }
+  window.addEventListener('resize', updateCanvasSize, {passive:true});
+  if (window.visualViewport){
+    window.visualViewport.addEventListener('resize', updateCanvasSize, {passive:true});
+    window.visualViewport.addEventListener('scroll', updateCanvasSize, {passive:true});
+  }
+  updateCanvasSize();
+
+  // Simple world parameters
+  const GRAV = 1800;
+  const REST = 0.72;
+  const FRIC = 0.995;
+  const FLOOR_FRICTION = 0.985;
+  const MAX_BALLS = 40;
+
+  // State
+  const balls = [];
+  const pegs = [];
+  const segments = [];
+  let score = 0;
+
+  // Math helpers
+  const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+  const rand = (a,b) => a + Math.random()*(b-a);
+
+  class Ball {
+    constructor(x,y,r=9){
+      this.x=x; this.y=y; this.vx=rand(-40,40); this.vy=rand(-10,10);
+      this.r=r; this.hue = Math.floor(rand(170,320));
+    }
+    step(dt){
+      this.vy += GRAV*dt;
+      this.vx *= FRIC; this.vy *= FRIC;
+      this.x += this.vx*dt; this.y += this.vy*dt;
+
+      // walls & floor
+      if (this.x < this.r){ this.x=this.r; this.vx=Math.abs(this.vx)*REST; }
+      if (this.x > W - this.r){ this.x=W-this.r; this.vx=-Math.abs(this.vx)*REST; }
+      if (this.y > H - this.r){
+        this.y=H-this.r; this.vy=-Math.abs(this.vy)*REST; this.vx*=FLOOR_FRICTION;
+      }
+    }
+    draw(g){
+      g.beginPath();
+      g.arc(this.x, this.y, this.r, 0, Math.PI*2);
+      g.fillStyle = `hsl(${this.hue} 70% 55%)`;
+      g.fill();
+      g.lineWidth = 1.5;
+      g.strokeStyle = 'rgba(255,255,255,.25)';
+      g.stroke();
+    }
+  }
+
+  class Peg {
+    constructor(x,y,r=8){ this.x=x; this.y=y; this.r=r; }
+    draw(g){
+      g.beginPath(); g.arc(this.x,this.y,this.r,0,Math.PI*2);
+      g.fillStyle = 'rgba(255,255,255,.75)'; g.fill();
+    }
+  }
+
+  class Segment {
+    constructor(x1,y1,x2,y2,th=8){ this.x1=x1; this.y1=y1; this.x2=x2; this.y2=y2; this.th=th; }
+    draw(g){
+      g.lineCap='round'; g.lineWidth=this.th; g.strokeStyle='rgba(255,255,255,.75)';
+      g.beginPath(); g.moveTo(this.x1,this.y1); g.lineTo(this.x2,this.y2); g.stroke();
+    }
+  }
+
+  function resolveCircleCircle(b, c, r){
+    const dx=b.x-c.x, dy=b.y-c.y;
+    const d = Math.hypot(dx,dy);
+    const md = b.r + r;
+    if (d < md && d>0){
+      const nx=dx/d, ny=dy/d;
+      const o = md - d;
+      b.x += nx*o; b.y += ny*o;
+      const vn = b.vx*nx + b.vy*ny;
+      const vt_x = b.vx - vn*nx, vt_y = b.vy - vn*ny;
+      const newVn = -vn * REST;
+      b.vx = vt_x + newVn*nx;
+      b.vy = vt_y + newVn*ny;
+    }
+  }
+
+  function resolveCircleSegment(ball, s){
+    const ax=s.x1, ay=s.y1, bx=s.x2, by=s.y2;
+    const abx=bx-ax, aby=by-ay;
+    const ab2=abx*abx+aby*aby || 1;
+    let t=((ball.x-ax)*abx + (ball.y-ay)*aby)/ab2;
+    t = clamp(t,0,1);
+    const px=ax+abx*t, py=ay+aby*t;
+    const nx=ball.x-px, ny=ball.y-py;
+    const d=Math.hypot(nx,ny);
+    const md=ball.r + s.th*0.5;
+    if (d < md && d>0){
+      const nxi=nx/d, nyi=ny/d;
+      const o = md - d;
+      ball.x += nxi*o; ball.y += nyi*o;
+      const vn = ball.vx*nxi + ball.vy*nyi;
+      const vt_x = ball.vx - vn*nxi, vt_y = ball.vy - vn*nyi;
+      const newVn = -vn * REST;
+      ball.vx = vt_x + newVn*nxi;
+      ball.vy = vt_y + newVn*nyi;
+    }
+  }
+
+  function buildLevel(){
+    pegs.length = 0;
+    segments.length = 0;
+    // Top funnel
+    segments.push(new Segment(W*0.18, H*0.06, W*0.38, H*0.17, 10));
+    segments.push(new Segment(W*0.82, H*0.06, W*0.62, H*0.17, 10));
+    // Ramps
+    segments.push(new Segment(W*0.38, H*0.17, W*0.22, H*0.34, 8));
+    segments.push(new Segment(W*0.62, H*0.17, W*0.78, H*0.34, 8));
+
+    // Plinko grid (sparse)
+    const cols = Math.max(4, Math.floor(W/140));
+    const spacing = Math.min(130, W/(cols+0.5));
+    const startX = (W - spacing*(cols-1)) * 0.5;
+    const rows = Math.max(4, Math.floor(H*0.35/90));
+    for (let r=0;r<rows;r++){
+      for (let c=0;c<cols;c++){
+        const x = startX + c*spacing + (r%2 ? spacing*0.5 : 0);
+        const y = H*0.24 + r*86;
+        if (x>40 && x<W-40) pegs.push(new Peg(x,y, 8));
+      }
+    }
+
+    // Gentle rails to basket
+    segments.push(new Segment(W*0.50 - 140, H*0.78 + 50, W*0.30, H*0.92, 8));
+    segments.push(new Segment(W*0.50 + 140, H*0.78 + 50, W*0.70, H*0.92, 8));
+
+    // Basket
+    const bx=W*0.50, by=H*0.94, bw=160;
+    segments.push(new Segment(bx-bw/2, by, bx+bw/2, by, 14));
+    segments.push(new Segment(bx-bw/2, by, bx-bw/2+24, by-26, 10));
+    segments.push(new Segment(bx+bw/2, by, bx+bw/2-24, by-26, 10));
+  }
+
+  function spawn(x=W*0.5, y=H*0.04, n=1){
+    for(let i=0;i<n;i++){
+      if (balls.length >= MAX_BALLS) break;
+      balls.push(new Ball(x + rand(-14,14), y + rand(-4,4), rand(8,11)));
+    }
+    updateHUD();
+  }
+
+  function inBasket(b){
+    return b.y > H*0.92 - 12 && Math.abs(b.x - W*0.50) < 80 && Math.abs(b.vy) < 700;
+  }
+
+  // Controls: tap/double-tap + buttons
+  let lastTapTime = 0;
+  canvas.addEventListener('pointerdown', (e)=>{
+    const now = performance.now();
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (now - lastTapTime < 300){ spawn(x,y,5); lastTapTime = 0; }
+    else { spawn(x,y,1); lastTapTime = now; }
+  }, {passive:true});
+
+  document.getElementById('drop1').addEventListener('click', ()=> spawn(W*0.5, H*0.05, 1), {passive:true});
+  document.getElementById('drop5').addEventListener('click', ()=> spawn(W*0.5, H*0.05, 5), {passive:true});
+  document.getElementById('reset').addEventListener('click', ()=> reset(), {passive:true});
+
+  function reset(){
+    balls.length = 0; score = 0; updateHUD(); buildLevel();
+  }
+
+  const elScore = document.getElementById('score');
+  const elCount = document.getElementById('count');
+  const elFPS = document.getElementById('fps');
+  function updateHUD(){
+    elScore.textContent = score|0;
+    elCount.textContent = balls.length|0;
+  }
+
+  // Frame limiter for iPhone (~50 fps max)
+  let last = performance.now();
+  let fpsLast = last, frames = 0;
+  const minFrameMs = 1000/50; // cap ~50fps
+  function frame(now){
+    const elapsed = now - last;
+    if (elapsed < minFrameMs){ requestAnimationFrame(frame); return; }
+    const dt = Math.min(0.033, elapsed/1000);
+    last = now;
+
+    // Physics
+    balls.forEach(b=>b.step(dt));
+    for (const b of balls){
+      for (const p of pegs) resolveCircleCircle(b, p, p.r);
+      for (const s of segments) resolveCircleSegment(b, s);
+    }
+
+    // Render
+    ctx.clearRect(0,0,W,H);
+    // Background stripes (very light)
+    ctx.globalAlpha = 0.06;
+    for (let y=0;y<H;y+=18){
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0,y,W,8);
+    }
+    ctx.globalAlpha = 1;
+
+    pegs.forEach(p=>p.draw(ctx));
+    segments.forEach(s=>s.draw(ctx));
+    balls.forEach(b=>b.draw(ctx));
+
+    // Scoring & cleanup
+    for (let i=balls.length-1;i>=0;i--){
+      const b = balls[i];
+      if (inBasket(b)){ score += 1; balls.splice(i,1); }
+      else if (b.y > H + 200){ balls.splice(i,1); }
+    }
+    updateHUD();
+
+    // FPS display (lightweight)
+    frames++;
+    if (now - fpsLast >= 500){
+      const fps = Math.round(frames * 1000 / (now - fpsLast));
+      elFPS.textContent = fps;
+      frames = 0; fpsLast = now;
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // Sprinkle starter marbles
+  setTimeout(()=>spawn(W*0.5, H*0.05, 8), 200);
+})();
+</script>
+</body>
+</html>
